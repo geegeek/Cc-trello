@@ -1,0 +1,263 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─── Auth ──────────────────────────────────────────────────────────────────────
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+  password      String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  accounts      Account[]
+  sessions      Session[]
+  projects      Project[]
+  tasks         Task[]    @relation("TaskOwner")
+  taskHistory   TaskHistory[]
+  suggestionsReviewed AISuggestion[] @relation("SuggestionReviewer")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ─── Project ───────────────────────────────────────────────────────────────────
+
+model Project {
+  id          String        @id @default(cuid())
+  name        String
+  client      String?
+  description String?       @db.Text
+  status      ProjectStatus @default(ACTIVE)
+  phase       String?
+  userId      String
+  softDeleted Boolean       @default(false)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  columns       BoardColumn[]
+  tasks         Task[]
+  eventLogs     EventLog[]
+  aiSuggestions AISuggestion[]
+}
+
+enum ProjectStatus {
+  ACTIVE
+  ON_HOLD
+  CLOSED
+  ARCHIVED
+}
+
+// ─── Board Column ──────────────────────────────────────────────────────────────
+
+model BoardColumn {
+  id          String     @id @default(cuid())
+  projectId   String
+  name        String
+  order       Int
+  columnType  ColumnType @default(CUSTOM)
+  createdByAI Boolean    @default(false)
+  color       String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tasks   Task[]
+}
+
+enum ColumnType {
+  INBOX
+  IN_PROGRESS
+  WAITING
+  DONE
+  ARCHIVED
+  CUSTOM
+}
+
+// ─── Task ──────────────────────────────────────────────────────────────────────
+
+model Task {
+  id              String     @id @default(cuid())
+  projectId       String
+  columnId        String
+  title           String
+  description     String?    @db.Text
+  status          TaskStatus @default(INBOX)
+  priority        Priority   @default(MEDIUM)
+  ownerId         String?
+  dueDate         DateTime?
+  confidenceScore Float?
+  createdBy       String     // "user" | "ai"
+  updatedBy       String?
+  tags            String[]
+  contextNote     String?    @db.Text
+  sourceEventId   String?
+  softDeleted     Boolean    @default(false)
+  aiGenerated     Boolean    @default(false)
+  pendingConfirm  Boolean    @default(false)
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  project Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  column  BoardColumn @relation(fields: [columnId], references: [id])
+  owner   User?       @relation("TaskOwner", fields: [ownerId], references: [id])
+  history TaskHistory[]
+}
+
+enum TaskStatus {
+  INBOX
+  TO_ANALYZE
+  TODO
+  IN_PROGRESS
+  WAITING_EXTERNAL
+  WAITING_INTERNAL
+  TO_DOCUMENT
+  TO_CONFIRM
+  COMPLETED
+  ARCHIVED
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+// ─── Task History (Audit Trail) ────────────────────────────────────────────────
+
+model TaskHistory {
+  id         String    @id @default(cuid())
+  taskId     String
+  changeType String
+  oldValue   Json?
+  newValue   Json?
+  reason     String?   @db.Text
+  actorType  ActorType
+  actorId    String?
+  createdAt  DateTime  @default(now())
+
+  task  Task  @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  actor User? @relation(fields: [actorId], references: [id])
+}
+
+enum ActorType {
+  USER
+  AI
+  SYSTEM
+}
+
+// ─── Event Log ─────────────────────────────────────────────────────────────────
+
+model EventLog {
+  id                   String     @id @default(cuid())
+  projectId            String
+  sourceType           SourceType
+  originalContent      String     @db.Text
+  normalizedTranscript String?    @db.Text
+  aiSummary            String?    @db.Text
+  processed            Boolean    @default(false)
+  createdAt            DateTime   @default(now())
+
+  project       Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  aiSuggestions AISuggestion[]
+}
+
+enum SourceType {
+  VOICE
+  TEXT
+  EMAIL
+  MANUAL
+}
+
+// ─── AI Suggestion ─────────────────────────────────────────────────────────────
+
+model AISuggestion {
+  id              String           @id @default(cuid())
+  projectId       String
+  eventLogId      String?
+  suggestionType  SuggestionType
+  targetType      String?
+  targetId        String?
+  proposedPayload Json
+  motivation      String           @db.Text
+  textEvidence    String?          @db.Text
+  confidenceScore Float
+  status          SuggestionStatus @default(PENDING)
+  isSensitive     Boolean          @default(false)
+  reviewedAt      DateTime?
+  reviewedById    String?
+  reviewNote      String?          @db.Text
+  createdAt       DateTime         @default(now())
+
+  project    Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  eventLog   EventLog? @relation(fields: [eventLogId], references: [id])
+  reviewedBy User?     @relation("SuggestionReviewer", fields: [reviewedById], references: [id])
+}
+
+enum SuggestionType {
+  CREATE_TASK
+  UPDATE_TASK_STATUS
+  UPDATE_TASK_TITLE
+  UPDATE_TASK_DESCRIPTION
+  UPDATE_TASK_PRIORITY
+  COMPLETE_TASK
+  ARCHIVE_TASK
+  DELETE_TASK
+  MERGE_TASKS
+  MOVE_TASK_COLUMN
+  ADD_NOTE
+  ADD_TAG
+  CREATE_COLUMN
+  UPDATE_PROJECT_STATUS
+}
+
+enum SuggestionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EDITED
+  EXPIRED
+}
